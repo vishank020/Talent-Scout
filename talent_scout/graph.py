@@ -1,0 +1,420 @@
+"""The agent's LangGraph `StateGraph`: nodes, the two conditional edges, and
+the human-in-the-loop pause.
+
+See EXPLAINER.md sections 2 and 4 for the plain-language version. In short:
+
+    START -> intake -> check_clarity --(ambiguous)--> clarify [interrupt]
+                            ^                              |
+                            |______________________________|
+                            |(clear, or clarification rounds used up)
+                            v
+                          plan -> fetch_agent <--> run_tools
+                                       |
+                                       v (model stops calling tools, or fetch_rounds cap hit)
+                                 assess_coverage --(too few & retries<2)--> broaden --> fetch_agent
+                                       |
+                                       v (enough, or retries used up)
+                                   analyse -> write_brief -> END
+
+Routing decision 1 ("Request clear?") = `route_clarity`.
+Routing decision 2 ("Enough postings?") = `route_coverage`.
+These are the PDF's own two named decisions.
+"""
+
+from __future__ import annotations
+
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+from langgraph.checkpoint.memory import MemorySaver
+from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
+from langgraph.graph import END, START, StateGraph
+from langgraph.prebuilt import ToolNode
+from langgraph.types import interrupt
+
+import talent_scout.models as models_module
+from talent_scout.analysis import build_stub_brief, build_stub_facts
+from talent_scout.llm import bind_tools
+from talent_scout.models import ClarityCheck, HiringRequest, Posting, QuestionAnswer, SearchPlan, WorkMode
+from talent_scout.state import ScoutState
+from talent_scout.structured import call_structured
+from talent_scout.tools import search_jobs
+
+# Caps -- our own design decisions (DECISIONS.md), not stated numbers from the
+# PDF except where noted. Each exists so a node can't loop forever.
+MAX_CLARIFICATION_ROUNDS = 2  # PDF: "at most twice" is stated for broadening;
+# we apply the same discipline to clarification so a vague answer can't stall a run.
+MAX_BROADEN_RETRIES = 2  # PDF: "broaden the search and try again, at most twice"
+MAX_FETCH_ROUNDS = 6  # bounds the tool-calling loop regardless of the model's own judgement.
+# Note: each broaden round still adds exactly one more fetch_agent call after
+# this cap is hit (broaden -> fetch_agent is unconditional), so the true
+# worst-case total is MAX_FETCH_ROUNDS + MAX_BROADEN_RETRIES fetch_agent
+# calls -- still a hard, finite bound, just not this constant alone.
+
+_tool_node = ToolNode([search_jobs])
+
+
+# ---------------------------------------------------------------------------
+# Step 1 -- Intake
+# ---------------------------------------------------------------------------
+
+
+def _intake_prompt(raw_text: str) -> str:
+    return (
+        "Extract the hiring request details from this text. "
+        "Leave a field as null if it isn't stated or clearly implied.\n\n"
+        f"Request: {raw_text!r}"
+    )
+
+
+def intake(state: ScoutState) -> dict:
+    """Step 1: fill in whatever the caller didn't already supply."""
+    request = state["request"]
+    if request.role and request.location:
+        return {}
+
+    extracted = call_structured(_intake_prompt(request.raw_text), HiringRequest)
+    merged = request.model_copy(
+        update={
+            "role": request.role or extracted.role,
+            "location": request.location or extracted.location,
+            "seniority": request.seniority or extracted.seniority,
+            "work_mode": (
+                extracted.work_mode
+                if request.work_mode == WorkMode.UNSPECIFIED
+                else request.work_mode
+            ),
+            "currency": request.currency or extracted.currency,
+        }
+    )
+    return {"request": merged}
+
+
+# ---------------------------------------------------------------------------
+# Step 2 -- Clarify (human-in-the-loop)
+# ---------------------------------------------------------------------------
+
+
+def _clarity_prompt(request: HiringRequest, qa_log: list[QuestionAnswer]) -> str:
+    qa_text = "\n".join(f"Q: {qa.question}\nA: {qa.answer}" for qa in qa_log) or "(none yet)"
+    return (
+        "A customer success manager received this hiring request:\n"
+        f"  Role: {request.role}\n"
+        f"  Location: {request.location}\n"
+        f"  Seniority: {request.seniority}\n"
+        f"  Work mode: {request.work_mode.value}\n\n"
+        f"Clarifications gathered so far:\n{qa_text}\n\n"
+        "Decide if this is clear enough to search real job postings for. "
+        "A role like 'Engineer' with no discipline, or a location as broad as "
+        "a whole state/region when a city would change the search, is NOT clear. "
+        "If unclear, write 1-3 short, specific questions. If clear, leave questions empty."
+    )
+
+
+def check_clarity(state: ScoutState) -> dict:
+    """Routing decision 1's LLM call. Runs once on intake and again after
+    every clarify round, so a partial answer can resolve the ambiguity."""
+    request = state["request"]
+    qa_log = state.get("qa_log", [])
+    rounds = state.get("clarification_rounds", 0)
+
+    clarity = call_structured(_clarity_prompt(request, qa_log), ClarityCheck)
+    updates: dict = {"clarity": clarity}
+
+    if not clarity.is_clear and rounds >= MAX_CLARIFICATION_ROUNDS:
+        updates["warnings"] = [
+            f"Request still ambiguous after {rounds} clarification round(s); "
+            "proceeding with the request as given."
+        ]
+        updates["assumptions"] = ["Proceeded without full clarification."]
+
+    return updates
+
+
+def route_clarity(state: ScoutState) -> str:
+    """Decision 1: 'Request clear?' Also enforces the clarification cap --
+    once used up, we proceed instead of asking forever (PDF edge case:
+    'a vague answer to a clarifying question')."""
+    clarity = state.get("clarity")
+    rounds = state.get("clarification_rounds", 0)
+    if clarity and not clarity.is_clear and rounds < MAX_CLARIFICATION_ROUNDS:
+        return "clarify"
+    return "plan"
+
+
+def _pair_questions_answers(questions: list[str], answers) -> list[QuestionAnswer]:
+    if isinstance(answers, str):
+        return [QuestionAnswer(question="; ".join(questions), answer=answers)]
+    pairs = []
+    answers = answers or []
+    for i, question in enumerate(questions):
+        answer = answers[i] if i < len(answers) else ""
+        pairs.append(QuestionAnswer(question=question, answer=answer))
+    return pairs
+
+
+def clarify(state: ScoutState) -> dict:
+    """The one and only `interrupt()` in the graph (PDF minimum bar). Pauses
+    the run and hands the questions to the caller; `Command(resume=answers)`
+    resumes this node with `answers` as the interrupt's return value."""
+    clarity = state["clarity"]
+    questions = clarity.questions[:3] or ["Could you clarify your request?"]
+
+    answers = interrupt({"questions": questions})
+
+    return {
+        "qa_log": _pair_questions_answers(questions, answers),
+        "clarification_rounds": state.get("clarification_rounds", 0) + 1,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Step 3 -- Plan & gather postings
+# ---------------------------------------------------------------------------
+
+
+def _plan_prompt(request: HiringRequest, qa_log: list[QuestionAnswer]) -> str:
+    qa_text = "\n".join(f"Q: {qa.question}\nA: {qa.answer}" for qa in qa_log) or "(none)"
+    return (
+        "Draft a job-search plan for this hiring request:\n"
+        f"  Role: {request.role}\n"
+        f"  Location: {request.location}\n"
+        f"  Seniority: {request.seniority}\n"
+        f"  Work mode: {request.work_mode.value}\n"
+        f"Clarifications:\n{qa_text}\n\n"
+        "Give 2-4 title variants a recruiter would actually search for, the "
+        "correct two-letter Adzuna country code for the location, a concise "
+        "location string to search with, and a reasonable target number of "
+        "relevant postings to aim for (e.g. 50)."
+    )
+
+
+def plan(state: ScoutState) -> dict:
+    """Step 3's search plan. Resets the fetch loop's counters for this run."""
+    search_plan = call_structured(_plan_prompt(state["request"], state.get("qa_log", [])), SearchPlan)
+    return {"plan": search_plan, "fetch_rounds": 0, "retries": 0}
+
+
+FETCH_SYSTEM_PROMPT = (
+    "You are gathering real job postings with the search_jobs tool. Call it "
+    "with different title variants and pages until you have roughly the "
+    "target number of postings, then stop calling tools and reply with a "
+    "one-line summary of what you found. Do not describe jobs from memory -- "
+    "only report what the tool actually returned."
+)
+
+
+def _plan_summary(plan_: SearchPlan) -> str:
+    return (
+        f"Search plan: titles={plan_.title_variants}, country={plan_.country!r}, "
+        f"where={plan_.location_query!r}, max_days_old={plan_.max_days_old}, "
+        f"target_postings={plan_.target_postings}."
+    )
+
+
+def fetch_agent(state: ScoutState) -> dict:
+    """The tool-calling node. The model -- not our code -- decides which
+    title variants and pages to request (PDF minimum bar: 'the model
+    deciding how to use the tools')."""
+    existing_messages: list[BaseMessage] = state.get("fetch_messages", [])
+    new_messages: list[BaseMessage] = []
+    if not existing_messages:
+        new_messages.append(SystemMessage(content=FETCH_SYSTEM_PROMPT))
+        new_messages.append(HumanMessage(content=_plan_summary(state["plan"])))
+
+    model_with_tools = bind_tools([search_jobs])
+    ai_message = model_with_tools.invoke(existing_messages + new_messages)
+    new_messages.append(ai_message)
+
+    return {
+        "fetch_messages": new_messages,
+        "fetch_rounds": state.get("fetch_rounds", 0) + 1,
+    }
+
+
+def route_fetch(state: ScoutState) -> str:
+    """Continue the tool-calling loop, or stop and move to the coverage
+    check -- whichever comes first between the model finishing and the
+    fetch_rounds cap."""
+    rounds = state.get("fetch_rounds", 0)
+    messages = state.get("fetch_messages", [])
+    last_ai = next((m for m in reversed(messages) if isinstance(m, AIMessage)), None)
+    has_tool_calls = bool(last_ai and getattr(last_ai, "tool_calls", None))
+    if has_tool_calls and rounds < MAX_FETCH_ROUNDS:
+        return "run_tools"
+    return "assess_coverage"
+
+
+def run_tools(state: ScoutState) -> dict:
+    """Executes whatever tool call(s) the model just made. Pulls the full,
+    untruncated postings back out of each ToolMessage's `artifact` (see
+    tools.py) and merges them into `state['postings']` -- the model itself
+    only ever sees the compact summary."""
+    tool_result = _tool_node.invoke({"messages": state.get("fetch_messages", [])})
+    new_tool_messages = tool_result["messages"]
+
+    new_postings: list[Posting] = []
+    for message in new_tool_messages:
+        artifact = getattr(message, "artifact", None)
+        if artifact:
+            new_postings.extend(Posting.model_validate(p) for p in artifact)
+
+    return {"fetch_messages": new_tool_messages, "postings": new_postings}
+
+
+def assess_coverage(state: ScoutState) -> dict:
+    """No state change -- dedup already happened via the `postings` reducer
+    on every merge. This node exists purely so 'Enough postings?' is its own
+    visible step in the graph, mirroring the PDF's reference flow diagram."""
+    return {}
+
+
+def route_coverage(state: ScoutState) -> str:
+    """Decision 2: 'Enough postings?' Broaden at most twice (PDF: 'at most
+    twice'), then continue with what we have regardless."""
+    plan_ = state["plan"]
+    postings = state.get("postings", [])
+    retries = state.get("retries", 0)
+    if len(postings) < plan_.target_postings and retries < MAX_BROADEN_RETRIES:
+        return "broaden"
+    return "analyse"
+
+
+def _extra_title_variant(title_variants: list[str]) -> list[str]:
+    """A small, explainable broadening heuristic: drop qualifying words from
+    the first title variant (e.g. 'Senior Data Analyst' -> 'Analyst')."""
+    if not title_variants:
+        return []
+    words = title_variants[0].split()
+    if len(words) > 1 and words[-1] not in title_variants:
+        return [words[-1]]
+    return []
+
+
+def broaden(state: ScoutState) -> dict:
+    """Widen the search plan and tell the fetch agent to keep going."""
+    plan_ = state["plan"]
+    retries = state.get("retries", 0) + 1
+    extra_variants = _extra_title_variant(plan_.title_variants)
+    broadened = plan_.model_copy(
+        update={
+            "max_days_old": min(plan_.max_days_old * 2, 90),
+            "title_variants": plan_.title_variants + extra_variants,
+        }
+    )
+    note = (
+        f"Broaden attempt {retries}/{MAX_BROADEN_RETRIES}: only "
+        f"{len(state.get('postings', []))} postings found against a target of "
+        f"{plan_.target_postings}; widened max_days_old to {broadened.max_days_old}"
+        + (f" and added title variant(s) {extra_variants}" if extra_variants else "")
+        + "."
+    )
+    announcement = HumanMessage(
+        content=(
+            f"Still short of the target. Updated plan: titles={broadened.title_variants}, "
+            f"max_days_old={broadened.max_days_old}. Please keep searching."
+        )
+    )
+    return {
+        "plan": broadened,
+        "retries": retries,
+        "warnings": [note],
+        "fetch_messages": [announcement],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Step 4 & 5 -- Analyse and write the brief (Wave 1 stub; see analysis.py)
+# ---------------------------------------------------------------------------
+
+
+def analyse(state: ScoutState) -> dict:
+    facts = build_stub_facts(state.get("postings", []))
+    return {"facts": facts}
+
+
+def write_brief(state: ScoutState) -> dict:
+    request = state["request"]
+    brief = build_stub_brief(
+        role=request.role or request.raw_text,
+        location=request.location or "an unspecified location",
+        postings=state.get("postings", []),
+        facts=state.get("facts", []),
+        broaden_attempts=state.get("retries", 0),
+        questions_asked=state.get("qa_log", []),
+        assumptions=state.get("assumptions", []),
+        warnings=state.get("warnings", []),
+    )
+    return {"brief": brief}
+
+
+# ---------------------------------------------------------------------------
+# Graph assembly
+# ---------------------------------------------------------------------------
+
+
+def build_graph() -> StateGraph:
+    graph = StateGraph(ScoutState)
+
+    graph.add_node("intake", intake)
+    graph.add_node("check_clarity", check_clarity)
+    graph.add_node("clarify", clarify)
+    graph.add_node("plan", plan)
+    graph.add_node("fetch_agent", fetch_agent)
+    graph.add_node("run_tools", run_tools)
+    graph.add_node("assess_coverage", assess_coverage)
+    graph.add_node("broaden", broaden)
+    graph.add_node("analyse", analyse)
+    graph.add_node("write_brief", write_brief)
+
+    graph.add_edge(START, "intake")
+    graph.add_edge("intake", "check_clarity")
+    graph.add_conditional_edges(
+        "check_clarity", route_clarity, {"clarify": "clarify", "plan": "plan"}
+    )
+    graph.add_edge("clarify", "check_clarity")
+    graph.add_edge("plan", "fetch_agent")
+    graph.add_conditional_edges(
+        "fetch_agent", route_fetch, {"run_tools": "run_tools", "assess_coverage": "assess_coverage"}
+    )
+    graph.add_edge("run_tools", "fetch_agent")
+    graph.add_conditional_edges(
+        "assess_coverage", route_coverage, {"broaden": "broaden", "analyse": "analyse"}
+    )
+    graph.add_edge("broaden", "fetch_agent")
+    graph.add_edge("analyse", "write_brief")
+    graph.add_edge("write_brief", END)
+
+    return graph
+
+
+def _own_model_allowlist() -> list[tuple[str, str]]:
+    """Every (module, qualname) pair for a class actually defined in
+    models.py -- derived from the module itself, not hand-typed, so the
+    allowlist can't silently drift out of date as models.py grows."""
+    return [
+        (models_module.__name__, name)
+        for name, obj in vars(models_module).items()
+        if isinstance(obj, type) and obj.__module__ == models_module.__name__
+    ]
+
+
+def _default_checkpointer() -> MemorySaver:
+    """`MemorySaver` with our own Pydantic/Enum types (HiringRequest,
+    ClarityCheck, WorkMode, Posting, ...) explicitly allowlisted for msgpack
+    deserialisation. Without this, every resumed run logs a warning that a
+    future LangGraph version will turn into a hard error ("Deserializing
+    unregistered type ... This will be blocked in a future version"), because
+    checkpoints must be resumed across process restarts and LangGraph won't
+    silently deserialize arbitrary custom types by default going forward.
+    `allowed_msgpack_modules` needs exact (module, qualname) pairs, not a bare
+    module prefix -- an earlier version of this allowlist got that wrong and
+    was caught by the test suite (DECISIONS.md D-015).
+    """
+    serde = JsonPlusSerializer(allowed_msgpack_modules=_own_model_allowlist())
+    return MemorySaver(serde=serde)
+
+
+def build_app(checkpointer=None):
+    """Compile the graph with a checkpointer so a paused run can resume on
+    the same thread (PDF minimum bar: `MemorySaver` is fine)."""
+    graph = build_graph()
+    return graph.compile(checkpointer=checkpointer or _default_checkpointer())
