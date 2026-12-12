@@ -1,0 +1,82 @@
+{
+  "summary": "The market for Data Analysts in Bangalore is currently active, with 46 relevant job postings identified. Employers are actively seeking candidates with a diverse technical skill set to support their data-driven operations.",
+  "insights": [
+    {
+      "text": "Hiring activity is distributed across several key employers, with Eurofins GSC IT DC leading the market with 3 postings, followed by Smiths Detection, Euromonitor, and HyrHub with 2 postings each.",
+      "confidence": "Low",
+      "postings_count": 2,
+      "fact_ids": [
+        "F1",
+        "E1",
+        "E2",
+        "E3",
+        "E4"
+      ]
+    },
+    {
+      "text": "Technical requirements are centered on SQL and Artificial Intelligence, which are the most frequently requested skills, appearing in 4 postings each.",
+      "confidence": "Low",
+      "postings_count": 4,
+      "fact_ids": [
+        "S1",
+        "S2"
+      ]
+    },
+    {
+      "text": "Data visualization and programming proficiency remain important, with Power BI and Python each appearing in 2 postings.",
+      "confidence": "Low",
+      "postings_count": 2,
+      "fact_ids": [
+        "S3",
+        "S4"
+      ]
+    },
+    {
+      "text": "Salary transparency remains limited in this market, with only 5 postings disclosing non-predicted compensation figures.",
+      "confidence": "Low",
+      "postings_count": 5,
+      "fact_ids": [
+        "P1"
+      ]
+    }
+  ],
+  "recommendations": {
+    "suggested_title": "Data Analyst",
+    "salary_band": {
+      "currency": "INR",
+      "period": "year",
+      "median": 1450000.0,
+      "p25": 1100000.0,
+      "p75": 1600000.0,
+      "disclosed_share": 0.109
+    },
+    "top_skills": [
+      "SQL",
+      "Artificial Intelligence",
+      "Power BI",
+      "Python",
+      "Power Query"
+    ]
+  },
+  "hiring_outlook": {
+    "label": "Favourable",
+    "reason": "The market shows a healthy volume of 46 active postings, indicating a favourable environment for talent acquisition."
+  },
+  "run_notes": {
+    "questions_asked": [
+      {
+        "question": "What is the required level of seniority (e.g., Junior, Mid-level, Senior)?",
+        "answer": "Mid-level."
+      },
+      {
+        "question": "Is the work mode expected to be remote, hybrid, or office-based?",
+        "answer": "On-site."
+      }
+    ],
+    "postings_fetched": 55,
+    "postings_analysed": 55,
+    "broaden_attempts": 0,
+    "assumptions": [],
+    "warnings": []
+  }
+}

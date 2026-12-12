@@ -23,6 +23,8 @@ These are the PDF's own two named decisions.
 
 from __future__ import annotations
 
+import json
+
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
@@ -247,17 +249,43 @@ def run_tools(state: ScoutState) -> dict:
     """Executes whatever tool call(s) the model just made. Pulls the full,
     untruncated postings back out of each ToolMessage's `artifact` (see
     tools.py) and merges them into `state['postings']` -- the model itself
-    only ever sees the compact summary."""
+    only ever sees the compact summary.
+
+    PDF edge case "jobs API rate limits, timeouts, errors": the client
+    already retries with backoff (adzuna_client.py) and never raises, but a
+    search that still fails after retries must be *noted*, not silently
+    dropped -- so a failed call's error is logged as a run-note warning here,
+    once per distinct error, and the run continues with whatever postings
+    (possibly none, from this call) it already has."""
     tool_result = _tool_node.invoke({"messages": state.get("fetch_messages", [])})
     new_tool_messages = tool_result["messages"]
 
     new_postings: list[Posting] = []
+    new_warnings: list[str] = []
+    seen_errors: set[str] = set()
     for message in new_tool_messages:
         artifact = getattr(message, "artifact", None)
         if artifact:
             new_postings.extend(Posting.model_validate(p) for p in artifact)
+        content = getattr(message, "content", None)
+        if isinstance(content, str):
+            try:
+                parsed = json.loads(content)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, dict) and not parsed.get("ok", True):
+                error = parsed.get("error") or "unknown error"
+                if error not in seen_errors:
+                    seen_errors.add(error)
+                    new_warnings.append(
+                        f"A jobs API search failed ({error}); continuing with "
+                        "whatever postings were already found."
+                    )
 
-    return {"fetch_messages": new_tool_messages, "postings": new_postings}
+    updates: dict = {"fetch_messages": new_tool_messages, "postings": new_postings}
+    if new_warnings:
+        updates["warnings"] = new_warnings
+    return updates
 
 
 def assess_coverage(state: ScoutState) -> dict:

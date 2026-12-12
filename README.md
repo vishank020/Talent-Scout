@@ -4,9 +4,10 @@ A human-in-the-loop AI agent, built with LangGraph and LangChain, that turns a h
 request into an evidence-backed talent market brief: how many jobs are open, what they
 pay, which skills employers want, and how hard the role will be to hire.
 
-> Status: Waves 1 & 2 complete (graph skeleton, HITL pause, full analysis & brief).
-> See `TRACKER.md` in the parent folder for progress and `DECISIONS.md` for the
-> reasoning behind every non-obvious choice.
+> Status: Waves 1-3 complete (graph skeleton, HITL pause, full analysis & brief,
+> edge cases, samples, write-up). See `TRACKER.md` in the parent folder for
+> progress, `DECISIONS.md` for the reasoning behind every non-obvious choice,
+> and `WRITEUP.md` for the 1-page architecture / HITL / failure-modes summary.
 
 ## What it does
 
@@ -73,10 +74,13 @@ and resumes the same run. At the end it prints the final market brief as both Ma
 pytest -q
 ```
 
-All 63 tests run fully offline: every LLM call and the Adzuna API are faked, so no API key
+All 68 tests run fully offline: every LLM call and the Adzuna API are faked, so no API key
 or network access is required to verify the graph's routing, the pause/resume cycle, dedupe
 logic, salary normalisation, skill merging, confidence/outlook thresholds, batching (including
-a >200-posting case), and Markdown rendering.
+a >200-posting case), Markdown rendering, and -- in `tests/test_edge_cases.py` -- all five of
+the PDF's named edge cases exercised through the full compiled graph: >200 postings, a niche
+role that broadens twice, a persistently failing jobs-API search, a vague request *and* a
+vague answer (clarify loop capped at 2 rounds), and messy salary data in one run.
 
 ## Project layout
 
@@ -93,8 +97,9 @@ talent_scout/
   rendering.py     Markdown rendering of a MarketBrief (JSON comes free from Pydantic)
   graph.py         The StateGraph itself: nodes, conditional edges, the interrupt() pause
   cli.py           A minimal CLI runner that handles the pause via stdin
-tests/             Fully offline unit + end-to-end tests
-samples/           Two sample runs (added in Wave 3): one clear, one ambiguous
+tests/             Fully offline unit + end-to-end tests (incl. test_edge_cases.py)
+samples/           Two real, live-run samples (JSON + Markdown + questions asked):
+                     clear_data_analyst_bangalore/, ambiguous_engineer_texas/
 ```
 
 ## Design choices worth knowing about
@@ -116,6 +121,11 @@ samples/           Two sample runs (added in Wave 3): one clear, one ambiguous
 - **The hiring outlook is a posting-volume/employer-concentration proxy, not a direct
   measurement of hiring difficulty** -- we only have job-ad data, not candidate-pool data.
   Stated as an honest limitation, not hidden.
+- **A jobs-API search that fails even after retries is logged, not just swallowed.** The
+  Adzuna client already retries with backoff and never raises; `run_tools` additionally
+  turns a still-failing search into a `RunNotes` warning (D-021), so "retry, continue with
+  partial data, and note it" -- the PDF's own wording for this edge case -- holds for real,
+  not just as a model's own free-text aside.
 
 Full reasoning for each of these (and more) is in `../DECISIONS.md`.
 
@@ -144,6 +154,15 @@ This process also caught and fixed a real bug: LangGraph's checkpoint serializer
 silently blocking our custom Pydantic/Enum types on resume (D-015) -- now fixed and
 covered by a regression test.
 
+The two samples required for submission (`samples/clear_data_analyst_bangalore/`,
+`samples/ambiguous_engineer_texas/`) are themselves real, live runs against Adzuna and
+Gemini -- not canned data -- each with `brief.json`, `brief.md`, and `questions_asked.md`.
+Notably, `"Data Analyst, Bangalore"` still paused once to ask about seniority and work
+mode even though role and location were already clear: a reminder that "clear" (per the
+PDF's Step 2) means the *role and location* are unambiguous, not that every optional
+detail is filled in -- the agent still asks about those when it judges they'd change the
+search, exactly as designed.
+
 ## Known limitations
 
 - **No deployed UI.** The CLI is the only interface so far; a Streamlit pause UI is a
@@ -151,7 +170,12 @@ covered by a regression test.
 - **No parallel batch analysis yet.** Annotation batches run sequentially -- correct and
   tested (including a >200-posting case), but the `Send`-based parallelism good-to-have
   isn't built yet.
-- **Samples and the write-up are Wave 3 work**, not yet produced.
+- **The hiring outlook is a posting-volume/employer-concentration proxy, not a direct
+  measurement of hiring difficulty.** We only have job-ad data, not candidate-pool data.
+- **A sustained outage of both Gemini and NVIDIA NIM would still fail a run** rather than
+  degrade further; there is no third fallback.
+
+See `../WRITEUP.md` for the fuller, honest discussion of these and other failure modes.
 
 ## Rules followed
 

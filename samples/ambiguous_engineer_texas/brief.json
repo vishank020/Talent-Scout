@@ -1,0 +1,93 @@
+{
+  "summary": "The Texas market for engineering talent is currently active, with 96 relevant job postings identified. Employers are prioritizing candidates with specialized technical expertise, particularly in artificial intelligence and core programming languages.",
+  "insights": [
+    {
+      "text": "Hiring activity is led by major technology firms, with Elastic, Oracle, and Amazon representing a significant portion of the 96 total postings.",
+      "confidence": "Low",
+      "postings_count": 5,
+      "fact_ids": [
+        "F1",
+        "E1",
+        "E2",
+        "E3",
+        "E5"
+      ]
+    },
+    {
+      "text": "Artificial Intelligence is the most sought-after skill, appearing in 18 postings, followed by foundational languages like C++, Java, and Python.",
+      "confidence": "Low",
+      "postings_count": 6,
+      "fact_ids": [
+        "S1",
+        "S2",
+        "S3",
+        "S4"
+      ]
+    },
+    {
+      "text": "While only 17% of postings disclose salary information, the market offers a competitive median compensation of 169,050 USD per year.",
+      "confidence": "Medium",
+      "postings_count": 16,
+      "fact_ids": [
+        "P1"
+      ]
+    },
+    {
+      "text": "Technical requirements extend to specialized infrastructure and telecommunications domains, as evidenced by mentions of Linux, 5G NR, and 4G LTE.",
+      "confidence": "Low",
+      "postings_count": 2,
+      "fact_ids": [
+        "S5",
+        "S9",
+        "S10"
+      ]
+    }
+  ],
+  "recommendations": {
+    "suggested_title": "Software Engineer",
+    "salary_band": {
+      "currency": "USD",
+      "period": "year",
+      "median": 169050.0,
+      "p25": 163125.0,
+      "p75": 190437.5,
+      "disclosed_share": 0.167
+    },
+    "top_skills": [
+      "Artificial Intelligence",
+      "C++",
+      "Java",
+      "Python",
+      "Linux"
+    ]
+  },
+  "hiring_outlook": {
+    "label": "Favourable",
+    "reason": "The market remains favourable due to a robust volume of 96 active postings and high demand for specialized technical skills like artificial intelligence."
+  },
+  "run_notes": {
+    "questions_asked": [
+      {
+        "question": "What specific engineering discipline are you looking for (e.g., Software, Civil, Mechanical)?",
+        "answer": "Software engineering."
+      },
+      {
+        "question": "Do you have a preferred city or metropolitan area in Texas?",
+        "answer": "Austin, specifically."
+      },
+      {
+        "question": "What is the required work mode (e.g., remote, hybrid, or on-site)?",
+        "answer": "On-site."
+      },
+      {
+        "question": "What is the required seniority level for this role (e.g., Junior, Mid-level, Senior)?",
+        "answer": "Mid-level."
+      }
+    ],
+    "postings_fetched": 96,
+    "postings_analysed": 96,
+    "broaden_attempts": 0,
+    "assumptions": [],
+    "warnings": []
+  }
+}
