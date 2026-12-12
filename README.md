@@ -68,13 +68,26 @@ python -m talent_scout.cli "Engineer, Texas"   # triggers the clarifying pause
 The CLI prints any clarifying questions to the terminal, reads your answers with `input()`,
 and resumes the same run. At the end it prints the final market brief as both Markdown and JSON.
 
+### Streamlit UI (Wave 4 stretch)
+
+```bash
+streamlit run talent_scout/streamlit_app.py
+```
+
+Same graph as the CLI (`graph.py` is untouched) -- just a browser-based way to handle the
+clarify pause: type a request, answer any questions in a form instead of a terminal prompt,
+and see the rendered Markdown brief with the raw JSON in an expander. Known limitation:
+`build_app()` is cached once per server process (`st.cache_resource`), so its in-memory
+checkpoint store is shared across every visitor -- fine for this single-user local demo
+(each browser session still gets its own `thread_id`), not a multi-tenant design.
+
 ## Running the tests
 
 ```bash
 pytest -q
 ```
 
-All 68 tests run fully offline: every LLM call and the Adzuna API are faked, so no API key
+All 70 tests run fully offline: every LLM call and the Adzuna API are faked, so no API key
 or network access is required to verify the graph's routing, the pause/resume cycle, dedupe
 logic, salary normalisation, skill merging, confidence/outlook thresholds, batching (including
 a >200-posting case), Markdown rendering, and -- in `tests/test_edge_cases.py` -- all five of
@@ -97,7 +110,8 @@ talent_scout/
   rendering.py     Markdown rendering of a MarketBrief (JSON comes free from Pydantic)
   graph.py         The StateGraph itself: nodes, conditional edges, the interrupt() pause
   cli.py           A minimal CLI runner that handles the pause via stdin
-tests/             Fully offline unit + end-to-end tests (incl. test_edge_cases.py)
+  streamlit_app.py Wave 4: a minimal Streamlit UI for the clarify pause, same graph as the CLI
+tests/             Fully offline unit + end-to-end tests (incl. test_edge_cases.py, test_streamlit_app.py)
 samples/           Two real, live-run samples (JSON + Markdown + questions asked):
                      clear_data_analyst_bangalore/, ambiguous_engineer_texas/
 ```
