@@ -15,6 +15,7 @@ from langgraph.types import Command
 
 from talent_scout.graph import build_app
 from talent_scout.models import HiringRequest
+from talent_scout.rendering import render_markdown
 
 
 def run(raw_text: str) -> dict:
@@ -42,7 +43,12 @@ def main() -> None:
 
     result = run(" ".join(sys.argv[1:]))
     brief = result["brief"]
-    print("\n=== Market Brief (JSON) ===")
+    request = result["request"]
+
+    print("\n=== Market Brief (Markdown) ===")
+    print(render_markdown(brief, request.role or request.raw_text, request.location or "unspecified"))
+
+    print("=== Market Brief (JSON) ===")
     print(brief.model_dump_json(indent=2))
 
 

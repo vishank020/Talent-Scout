@@ -31,7 +31,7 @@ from langgraph.prebuilt import ToolNode
 from langgraph.types import interrupt
 
 import talent_scout.models as models_module
-from talent_scout.analysis import build_stub_brief, build_stub_facts
+from talent_scout.analysis import annotate_postings, build_brief, resolve_currency
 from talent_scout.llm import bind_tools
 from talent_scout.models import ClarityCheck, HiringRequest, Posting, QuestionAnswer, SearchPlan, WorkMode
 from talent_scout.state import ScoutState
@@ -322,25 +322,39 @@ def broaden(state: ScoutState) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Step 4 & 5 -- Analyse and write the brief (Wave 1 stub; see analysis.py)
+# Step 4 & 5 -- Analyse and write the brief (see analysis.py for the logic;
+# this node layer only wires state in and out)
 # ---------------------------------------------------------------------------
 
 
 def analyse(state: ScoutState) -> dict:
-    facts = build_stub_facts(state.get("postings", []))
-    return {"facts": facts}
+    """Step 4: the LLM's one per-posting judgement call (relevance + skill
+    mentions), batched internally by annotate_postings so a >200-posting
+    run stays within the context window."""
+    request = state["request"]
+    annotations = annotate_postings(
+        request.role or request.raw_text, request.location or "", state.get("postings", [])
+    )
+    return {"batch_results": annotations}
 
 
 def write_brief(state: ScoutState) -> dict:
+    """Step 5: resolve the currency to report in, then hand everything to
+    build_brief, which computes demand/compensation/skills in code and
+    makes the one LLM call that writes the brief's prose."""
     request = state["request"]
-    brief = build_stub_brief(
+    plan_ = state["plan"]
+    currency, currency_notes = resolve_currency(plan_.country, request.currency)
+
+    brief = build_brief(
         role=request.role or request.raw_text,
         location=request.location or "an unspecified location",
+        currency=currency,
         postings=state.get("postings", []),
-        facts=state.get("facts", []),
+        annotations=state.get("batch_results", []),
         broaden_attempts=state.get("retries", 0),
         questions_asked=state.get("qa_log", []),
-        assumptions=state.get("assumptions", []),
+        assumptions=[*state.get("assumptions", []), *currency_notes],
         warnings=state.get("warnings", []),
     )
     return {"brief": brief}

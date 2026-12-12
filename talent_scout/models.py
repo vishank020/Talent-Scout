@@ -226,6 +226,36 @@ class RunNotes(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
+class InsightDraft(BaseModel):
+    """One insight as the brief-writing LLM call actually produces it: prose
+    only. `confidence` and `postings_count` are deliberately absent here --
+    code derives both from the facts `fact_ids` cites (see analysis.py's
+    assemble_insights), the same "LLM writes words, code enforces numbers"
+    split used everywhere else in this project."""
+
+    text: str
+    fact_ids: list[str] = Field(
+        description="IDs of the Facts this insight is directly based on; do "
+        "not state a number that isn't backed by one of these"
+    )
+
+
+class BriefDraft(BaseModel):
+    """The brief-writing LLM call's full structured output. Everything
+    classifying or numeric (confidence, postings_count, the outlook label,
+    salary_band, top_skills, suggested_title) is decided in code from real
+    facts, not by this call -- this call only ever supplies the prose: the
+    summary, each insight's text, and the outlook's one-line reason (for a
+    label code has already chosen)."""
+
+    summary: str = Field(description="2-3 sentences summarising the market for this role/location")
+    insights: list[InsightDraft] = Field(description="3-5 findings, each citing fact_ids")
+    outlook_reason: str = Field(
+        description="One concise sentence justifying the hiring outlook label "
+        "the prompt tells you has already been decided, grounded in the facts given"
+    )
+
+
 class MarketBrief(BaseModel):
     """The final deliverable of Step 5: summary, insights, recommendations,
     hiring outlook and run notes. Serialised to both JSON and Markdown."""

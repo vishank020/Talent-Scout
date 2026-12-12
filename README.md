@@ -4,10 +4,9 @@ A human-in-the-loop AI agent, built with LangGraph and LangChain, that turns a h
 request into an evidence-backed talent market brief: how many jobs are open, what they
 pay, which skills employers want, and how hard the role will be to hire.
 
-> Status: Wave 1 (skeleton) complete. See `TRACKER.md` in the parent folder for progress.
-> The market-analysis step (`talent_scout/analysis.py`) is currently a Wave-1 stub that
-> proves the graph runs end to end with real numbers; full skill/salary/outlook analysis
-> lands in Wave 2.
+> Status: Waves 1 & 2 complete (graph skeleton, HITL pause, full analysis & brief).
+> See `TRACKER.md` in the parent folder for progress and `DECISIONS.md` for the
+> reasoning behind every non-obvious choice.
 
 ## What it does
 
@@ -15,17 +14,21 @@ Give it a hiring request like `"Data Analyst, Bangalore"` and it will:
 
 1. Parse the request into a typed `HiringRequest`.
 2. **Pause and ask you 1-3 questions** if the request is ambiguous (e.g. `"Engineer, Texas"`),
-   then resume with your answers.
+   then resume with your answers. Capped at 2 rounds -- a vague answer can't stall the run forever.
 3. Plan a job search (title variants, location, date range, target count).
 4. Call the [Adzuna](https://developer.adzuna.com/) jobs API as a LangChain tool -- the
    model itself decides which titles and pages to search -- and dedupe the results.
 5. If too few relevant postings come back, broaden the search and try again (at most twice).
-6. Analyse demand, compensation and skills across the postings found.
+6. Analyse demand, compensation and skills across the postings found -- an LLM call labels
+   relevance and extracts mentioned skills per posting (batched so >200 postings stay within
+   the context window), then everything numeric (counts, median salary, skill frequency,
+   the hiring-outlook label) is computed in code, never by the LLM.
 7. Produce a structured market brief (Pydantic models, serialisable to JSON and Markdown)
    with a summary, confidence-tagged insights, recommendations, a hiring outlook, and run notes.
 
 See the graph diagram and design rationale in `talent_scout/graph.py`'s module docstring,
-and the plain-language walkthrough in `../EXPLAINER.md`.
+the analysis logic in `talent_scout/analysis.py`'s module docstring, and the plain-language
+walkthrough in `../EXPLAINER.md`.
 
 ## Setup
 
@@ -62,7 +65,7 @@ python -m talent_scout.cli "Engineer, Texas"   # triggers the clarifying pause
 ```
 
 The CLI prints any clarifying questions to the terminal, reads your answers with `input()`,
-and resumes the same run. At the end it prints the final market brief as JSON.
+and resumes the same run. At the end it prints the final market brief as both Markdown and JSON.
 
 ## Running the tests
 
@@ -70,44 +73,65 @@ and resumes the same run. At the end it prints the final market brief as JSON.
 pytest -q
 ```
 
-All 35 tests run fully offline: the LLM calls and the Adzuna API are both faked, so no
-API key or network access is required to verify the graph's routing, the pause/resume
-cycle, dedupe logic, and the analysis stub's thresholds.
+All 63 tests run fully offline: every LLM call and the Adzuna API are faked, so no API key
+or network access is required to verify the graph's routing, the pause/resume cycle, dedupe
+logic, salary normalisation, skill merging, confidence/outlook thresholds, batching (including
+a >200-posting case), and Markdown rendering.
 
 ## Project layout
 
 ```
 talent_scout/
-  models.py        Pydantic models for every typed object (request, plan, brief, ...)
+  models.py        Pydantic models for every typed object (request, plan, facts, brief, ...)
   state.py         The graph's TypedDict state and its reducers (postings dedupe, etc.)
   adzuna_client.py Low-level Adzuna HTTP client (retries, graceful failure)
   tools.py         search_jobs -- the Adzuna client exposed as a LangChain @tool
   llm.py           Gemini primary + NVIDIA NIM fallback model access
-  structured.py     call_structured() -- the seam nodes use for structured LLM calls
-  analysis.py      Market analysis (Wave 1: a stub; Wave 2: full skill/salary logic)
+  structured.py    call_structured() -- the seam nodes use for structured LLM calls, with retry
+  analysis.py      Demand/compensation/skills analysis, confidence tags, hiring outlook,
+                    and the one LLM call that writes the brief's prose
+  rendering.py     Markdown rendering of a MarketBrief (JSON comes free from Pydantic)
   graph.py         The StateGraph itself: nodes, conditional edges, the interrupt() pause
   cli.py           A minimal CLI runner that handles the pause via stdin
 tests/             Fully offline unit + end-to-end tests
 samples/           Two sample runs (added in Wave 3): one clear, one ambiguous
 ```
 
-## Known limitations (Wave 1)
+## Design choices worth knowing about
 
-- **Analysis is a stub.** `analysis.py` currently computes only posting counts and a
-  disclosed-salary count -- no LLM relevance labelling, no skill extraction, no salary
-  normalisation yet. The graph's shape and every node around it are final; this module's
-  internals are replaced in Wave 2.
-- **No batching for >200 postings yet** -- the analysis stub doesn't need it, but the real
-  Wave 2 analysis will add it.
-- **No deployed UI.** The CLI is the only interface so far; a Streamlit pause UI is a
-  Wave 4 stretch goal.
+- **Code computes every number; the LLM only ever writes words.** Relevance and skill
+  mentions per posting are the one place the LLM touches raw postings; counts, salary
+  statistics, skill frequency, confidence tags and the hiring-outlook *label* are all plain
+  code. The LLM writes the brief's summary, each insight's sentence, and the outlook's
+  one-line reason -- and every insight must cite numbered facts, so its confidence and
+  posting count are re-derived in code, never trusted from the LLM's own claim.
+- **Salary normalisation, not currency conversion.** Each search is scoped to one country, so
+  salary figures are already in one native currency by construction. Values that look hourly
+  or monthly are annualised with a stated, logged assumption (not silently); values that look
+  like data errors are dropped and counted. No FX rate is ever invented -- if the user asks for
+  a different currency than the search country's native one, that's stated honestly instead.
+- **Zero relevant postings skips the brief-writing LLM call entirely**, in favour of a
+  deterministic "no data" brief -- safer than risking an LLM inventing plausible-sounding
+  detail about a market it has no evidence for.
+- **The hiring outlook is a posting-volume/employer-concentration proxy, not a direct
+  measurement of hiring difficulty** -- we only have job-ad data, not candidate-pool data.
+  Stated as an honest limitation, not hidden.
+
+Full reasoning for each of these (and more) is in `../DECISIONS.md`.
+
 ## Verified against real keys
 
 Two full live runs have been exercised end to end against real Gemini, real NVIDIA NIM
-(`nvidia/nemotron-3.5-lightning-30b-a3b`), and the real Adzuna API:
+(`nvidia/nemotron-3.5-lightning-30b-a3b`), and the real Adzuna API -- covering both Wave 1
+(the graph/pause mechanics) and Wave 2 (the full analysis and brief):
 
 - `"Data Analyst, Bangalore"` -- paused to ask about seniority and work mode, resumed
-  correctly, planned 4 title variants, fetched 68 real deduped postings.
+  correctly, planned 4 title variants, fetched 68 real deduped postings (an earlier run);
+  a later run exercised the full Wave 2 analysis end to end: 96 postings fetched, one
+  broaden attempt, 49 relevant postings after annotation, real extracted skills (Artificial
+  Intelligence, SQL, Power BI, Data Science, ...), a real salary band (₹1.1M-1.6M/year
+  median ₹1.45M, 10% of postings disclosing pay), and a Favourable outlook -- rendered to
+  valid, UTF-8-correct Markdown.
 - `"Engineer, Texas"` -- triggered *two* clarification rounds (correctly hit the
   `MAX_CLARIFICATION_ROUNDS` cap and proceeded anyway), fetched 186 real deduped postings.
 
@@ -119,6 +143,15 @@ investigation (including three other NIM models that turned out to be retired).
 This process also caught and fixed a real bug: LangGraph's checkpoint serializer was
 silently blocking our custom Pydantic/Enum types on resume (D-015) -- now fixed and
 covered by a regression test.
+
+## Known limitations
+
+- **No deployed UI.** The CLI is the only interface so far; a Streamlit pause UI is a
+  Wave 4 stretch goal.
+- **No parallel batch analysis yet.** Annotation batches run sequentially -- correct and
+  tested (including a >200-posting case), but the `Send`-based parallelism good-to-have
+  isn't built yet.
+- **Samples and the write-up are Wave 3 work**, not yet produced.
 
 ## Rules followed
 
