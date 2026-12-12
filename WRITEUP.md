@@ -75,16 +75,20 @@ verified in a real run on "Engineer, Texas," which hit this cap live and complet
   broaden) based on a noisier signal than the final analysis uses.
 - **No parallel batch analysis yet.** Annotation batches run sequentially. Correct and tested
   (including a >200-posting case), but slower than it needs to be for very large result sets.
-- **No deployed UI.** The CLI is the only interface; the pause currently works only with a
-  terminal prompt.
+- **The Streamlit UI's checkpointer is shared across visitors.** A `MemorySaver` held in
+  `st.cache_resource` lives once per server process, not once per user, so it's fine for a demo
+  deployment but not a substitute for per-user persistence in a real multi-user deployment.
 - **Free-tier LLM dependency.** Gemini is primary, NVIDIA NIM is the fallback, with retries —
   but a sustained outage on both would still fail a run rather than degrade gracefully further.
 
 ## What's next
 
-In rough priority order: a minimal Streamlit UI that handles the pause in a browser; a second
-pause letting the user approve or edit the search plan before fetching; parallel batch analysis
-via LangGraph's `Send` API now that the sequential version is proven correct; long-term memory
-(a LangGraph `Store`) for preferences like currency across runs; and, if the project continues
-past this assessment, a small benchmark comparing the outlook heuristic against actual
-time-to-hire data, to see whether the volume/concentration proxy is worth refining or replacing.
+A Streamlit UI now exists — it reuses the graph unchanged, drives the same `interrupt()`/resume
+pause through a form instead of a terminal prompt, and is deployable as-is to Streamlit Community
+Cloud (keys read via `os.environ`, compatible with its Secrets feature). In rough priority order
+for what's left: a second pause letting the user approve or edit the search plan before fetching;
+parallel batch analysis via LangGraph's `Send` API now that the sequential version is proven
+correct; long-term memory (a LangGraph `Store`) for preferences like currency across runs; and,
+if the project continues past this assessment, a small benchmark comparing the outlook heuristic
+against actual time-to-hire data, to see whether the volume/concentration proxy is worth refining
+or replacing.
