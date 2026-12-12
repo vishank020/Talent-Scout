@@ -369,14 +369,29 @@ def analyse(state: ScoutState) -> dict:
 def write_brief(state: ScoutState) -> dict:
     """Step 5: resolve the currency to report in, then hand everything to
     build_brief, which computes demand/compensation/skills in code and
-    makes the one LLM call that writes the brief's prose."""
+    makes the one LLM call that writes the brief's prose.
+
+    `request.location` (and `.role`) only ever get filled in by `intake()`'s
+    one-time extraction from the original raw text -- clarification answers
+    update `qa_log` and, through it, the search `plan`, but never flow back
+    into `request` itself. Left alone, a request with no location in its
+    raw text (e.g. "frontend engineer") still shows "an unspecified
+    location" in the final brief even after the user clarified it to
+    "Mumbai" and the search genuinely ran against Mumbai postings -- found
+    via a real run, not reasoned about in the abstract. `plan_.location_query`
+    is always populated (it's a required `SearchPlan` field) and is the
+    actual location searched, so it's the right fallback here; the patched
+    `request` is also returned so every caller reading `result['request']`
+    (the CLI, the Streamlit UI) sees the same resolved location for free."""
     request = state["request"]
     plan_ = state["plan"]
     currency, currency_notes = resolve_currency(plan_.country, request.currency)
 
+    resolved_request = request if request.location else request.model_copy(update={"location": plan_.location_query})
+
     brief = build_brief(
-        role=request.role or request.raw_text,
-        location=request.location or "an unspecified location",
+        role=resolved_request.role or resolved_request.raw_text,
+        location=resolved_request.location or "an unspecified location",
         currency=currency,
         postings=state.get("postings", []),
         annotations=state.get("batch_results", []),
@@ -385,7 +400,7 @@ def write_brief(state: ScoutState) -> dict:
         assumptions=[*state.get("assumptions", []), *currency_notes],
         warnings=state.get("warnings", []),
     )
-    return {"brief": brief}
+    return {"brief": brief, "request": resolved_request}
 
 
 # ---------------------------------------------------------------------------

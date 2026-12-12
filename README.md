@@ -87,7 +87,7 @@ checkpoint store is shared across every visitor -- fine for this single-user loc
 pytest -q
 ```
 
-All 70 tests run fully offline: every LLM call and the Adzuna API are faked, so no API key
+All 73 tests run fully offline: every LLM call and the Adzuna API are faked, so no API key
 or network access is required to verify the graph's routing, the pause/resume cycle, dedupe
 logic, salary normalisation, skill merging, confidence/outlook thresholds, batching (including
 a >200-posting case), Markdown rendering, and -- in `tests/test_edge_cases.py` -- all five of

@@ -2,6 +2,7 @@
 network. These are the PDF's two named decisions ('Request clear?' and
 'Enough postings?') plus the caps we added around them."""
 
+import talent_scout.graph as graph_module
 from tests.helpers import final_message, make_posting, tool_call_message
 
 from talent_scout.graph import (
@@ -13,8 +14,21 @@ from talent_scout.graph import (
     route_clarity,
     route_coverage,
     route_fetch,
+    write_brief,
 )
-from talent_scout.models import ClarityCheck, SearchPlan
+from talent_scout.models import (
+    ClarityCheck,
+    HiringOutlook,
+    HiringOutlookLabel,
+    HiringRequest,
+    Insight,
+    ConfidenceTag,
+    MarketBrief,
+    Recommendation,
+    RunNotes,
+    SalaryBand,
+    SearchPlan,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -122,3 +136,77 @@ def test_extra_title_variant_empty_for_single_word_title():
 
 def test_extra_title_variant_empty_for_no_titles():
     assert _extra_title_variant([]) == []
+
+
+# ---------------------------------------------------------------------------
+# write_brief: location backfill from the plan (D-024)
+# ---------------------------------------------------------------------------
+
+
+def _dummy_brief() -> MarketBrief:
+    return MarketBrief(
+        summary="x",
+        insights=[Insight(text="x", confidence=ConfidenceTag.LOW, postings_count=0, fact_ids=[])],
+        recommendations=Recommendation(
+            suggested_title="x", salary_band=SalaryBand(currency="INR", period="year", disclosed_share=0.0), top_skills=[]
+        ),
+        hiring_outlook=HiringOutlook(label=HiringOutlookLabel.HARD_TO_FILL, reason="x"),
+        run_notes=RunNotes(),
+    )
+
+
+def test_write_brief_backfills_the_request_location_from_the_plan_when_blank(monkeypatch):
+    """Found via a real run: 'frontend engineer' (no location in the raw
+    text) still showed 'an unspecified location' in the final brief even
+    after the user clarified it to Mumbai and the search genuinely ran
+    against Mumbai postings -- because only the plan's location_query had
+    been updated, never request.location itself."""
+    captured_kwargs = {}
+
+    def fake_build_brief(**kwargs):
+        captured_kwargs.update(kwargs)
+        return _dummy_brief()
+
+    monkeypatch.setattr(graph_module, "build_brief", fake_build_brief)
+
+    state = {
+        "request": HiringRequest(raw_text="frontend engineer", role="frontend engineer", location=None),
+        "plan": SearchPlan(
+            title_variants=["Frontend Engineer"], country="in", location_query="Mumbai", max_days_old=30, target_postings=50
+        ),
+        "postings": [],
+        "batch_results": [],
+        "retries": 1,
+        "qa_log": [],
+        "assumptions": [],
+        "warnings": [],
+    }
+
+    updates = write_brief(state)
+
+    assert updates["request"].location == "Mumbai"
+    assert captured_kwargs["location"] == "Mumbai"
+
+
+def test_write_brief_leaves_an_already_known_location_alone(monkeypatch):
+    def fake_build_brief(**kwargs):
+        return _dummy_brief()
+
+    monkeypatch.setattr(graph_module, "build_brief", fake_build_brief)
+
+    state = {
+        "request": HiringRequest(raw_text="Data Analyst, Bangalore", role="Data Analyst", location="Bangalore"),
+        "plan": SearchPlan(
+            title_variants=["Data Analyst"], country="in", location_query="Bangalore City", max_days_old=30, target_postings=50
+        ),
+        "postings": [],
+        "batch_results": [],
+        "retries": 0,
+        "qa_log": [],
+        "assumptions": [],
+        "warnings": [],
+    }
+
+    updates = write_brief(state)
+
+    assert updates["request"].location == "Bangalore"  # unchanged, not overwritten by the plan's own query

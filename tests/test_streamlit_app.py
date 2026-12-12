@@ -134,3 +134,52 @@ def test_ambiguous_request_shows_a_question_form(monkeypatch):
     assert not at.exception
     markdown_text = "\n".join(m.value for m in at.markdown)
     assert "Talent Market Brief" in markdown_text
+
+
+def test_second_clarify_round_does_not_leak_the_first_rounds_answers(monkeypatch):
+    """Regression test for a bug found via a real run: round 1 asked 3
+    questions, the user answered only the first and left two blank; round 2
+    then asked 2 different questions, but reused the same widget keys
+    (answer_0, answer_1), so round 2's boxes opened pre-filled with round
+    1's leftover text instead of blank -- producing a garbled run-notes log
+    like "Q: seniority? A: mumbai"."""
+    plan = SearchPlan(
+        title_variants=["Frontend Engineer"], country="in", location_query="Mumbai", max_days_old=30, target_postings=2
+    )
+    _install_fake_llm(
+        monkeypatch,
+        plan=plan,
+        clarity_queue=[
+            ClarityCheck(
+                is_clear=False,
+                questions=["What is the preferred location?", "What seniority?", "Remote, hybrid, or on-site?"],
+            ),
+            ClarityCheck(is_clear=False, questions=["What seniority?", "Remote, hybrid, or on-site?"]),
+            ClarityCheck(is_clear=True, questions=[]),
+        ],
+    )
+    monkeypatch.setattr(tools_module, "search_adzuna", _fake_search_adzuna)
+    _install_single_fetch_round(
+        monkeypatch, {"title": "Frontend Engineer", "country": "in", "where": "Mumbai", "max_days_old": 30, "page": 1}
+    )
+
+    at = AppTest.from_file(APP_PATH)
+    at.run()
+
+    at.text_input(key="raw_text").input("frontend engineer").run()
+    at.button[0].click().run()
+
+    # Round 1: answer only the first question, leave the other two blank.
+    # (Form-contained widgets only commit on submit, not on .run() -- so no
+    # .run() between .input() and the submit click, same as the other test.)
+    round1_inputs = [ti for ti in at.text_input if ti.key and ti.key.startswith("answer_")]
+    assert len(round1_inputs) == 3
+    round1_inputs[0].input("mumbai")
+    at.form_submit_button[0].click()
+    at.run()
+
+    # Round 2 asks 2 (different) questions -- its boxes must start blank,
+    # not carrying over "mumbai" from round 1's first box.
+    round2_inputs = [ti for ti in at.text_input if ti.key and ti.key.startswith("answer_")]
+    assert len(round2_inputs) == 2
+    assert all(ti.value in (None, "") for ti in round2_inputs)

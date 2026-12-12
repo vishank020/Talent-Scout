@@ -42,6 +42,18 @@ def _reset() -> None:
     st.session_state.stage = "idle"
     st.session_state.questions = []
     st.session_state.result = None
+    st.session_state.clarify_round = 0
+
+
+def _set_questions(questions: list[str]) -> None:
+    """Advances the clarify round counter whenever a new question set comes
+    in. The per-round counter is folded into each answer box's widget key
+    (see the clarify_form below) so Streamlit never carries a leftover
+    value from one round's box into the next round's box at the same
+    index -- found via a real run where round 2 asked fewer questions than
+    round 1 and the leftover text landed against the wrong question."""
+    st.session_state.questions = questions
+    st.session_state.clarify_round += 1
 
 
 if "stage" not in st.session_state:
@@ -76,7 +88,7 @@ if search_clicked:
         result = app.invoke({"request": HiringRequest(raw_text=raw_text)}, config=config)
     if "__interrupt__" in result:
         st.session_state.stage = "awaiting_answers"
-        st.session_state.questions = result["__interrupt__"][0].value["questions"]
+        _set_questions(result["__interrupt__"][0].value["questions"])
     else:
         st.session_state.stage = "done"
         st.session_state.result = result
@@ -84,16 +96,17 @@ if search_clicked:
 
 if st.session_state.stage == "awaiting_answers":
     st.info("The agent needs a bit more detail before it can search real postings:")
-    with st.form("clarify_form"):
+    with st.form(f"clarify_form_{st.session_state.clarify_round}"):
         answers = [
-            st.text_input(question, key=f"answer_{i}") for i, question in enumerate(st.session_state.questions)
+            st.text_input(question, key=f"answer_{st.session_state.clarify_round}_{i}")
+            for i, question in enumerate(st.session_state.questions)
         ]
         submitted = st.form_submit_button("Submit answers")
     if submitted:
         with st.spinner("Resuming..."):
             result = app.invoke(Command(resume=answers), config=config)
         if "__interrupt__" in result:
-            st.session_state.questions = result["__interrupt__"][0].value["questions"]
+            _set_questions(result["__interrupt__"][0].value["questions"])
         else:
             st.session_state.stage = "done"
             st.session_state.result = result
