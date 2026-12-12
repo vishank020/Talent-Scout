@@ -20,7 +20,15 @@ for a real multi-tenant deployment.
 
 from __future__ import annotations
 
+import sys
 import uuid
+from pathlib import Path
+
+# Streamlit Cloud (and `streamlit run talent_scout/streamlit_app.py` from
+# outside the repo root) puts this file's own directory on sys.path, not
+# the repo root above it -- so `talent_scout` isn't importable as a package
+# from inside itself. Add the repo root explicitly before the local import.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import streamlit as st
 from langgraph.types import Command
