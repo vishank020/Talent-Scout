@@ -56,6 +56,17 @@ def test_render_markdown_includes_every_section():
     assert "Annualised 2 postings" in markdown
     assert "Adzuna timed out once" in markdown
     assert "Jobs by [Adzuna]" in markdown  # ToS-required attribution
+    assert "(based on 35 postings)" in markdown
+
+
+def test_render_markdown_singularises_a_lone_posting():
+    """Found via a real run: an insight anchored to a single-posting fact
+    rendered as "(based on 1 postings)"."""
+    brief = _brief()
+    brief.insights[0].postings_count = 1
+    markdown = render_markdown(brief, "Data Analyst", "Bangalore")
+    assert "(based on 1 posting)" in markdown
+    assert "(based on 1 postings)" not in markdown
 
 
 def test_render_markdown_handles_no_disclosed_salary_without_crashing():

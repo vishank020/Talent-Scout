@@ -20,13 +20,20 @@ from talent_scout.models import MarketBrief
 ADZUNA_ATTRIBUTION = "Jobs by [Adzuna](https://www.adzuna.com)"
 
 
+def _posting_or_postings(count: int) -> str:
+    return "posting" if count == 1 else "postings"
+
+
 def render_markdown(brief: MarketBrief, role: str, location: str) -> str:
     lines = [f"# Talent Market Brief: {role} — {location}", "", "## Summary", "", brief.summary, ""]
 
     lines.append("## Insights")
     lines.append("")
     for insight in brief.insights:
-        lines.append(f"- **[{insight.confidence.value}]** {insight.text} _(based on {insight.postings_count} postings)_")
+        lines.append(
+            f"- **[{insight.confidence.value}]** {insight.text} "
+            f"_(based on {insight.postings_count} {_posting_or_postings(insight.postings_count)})_"
+        )
     lines.append("")
 
     rec = brief.recommendations
