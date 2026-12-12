@@ -30,3 +30,5 @@ The market for Data Analysts in Bangalore is currently active, with 46 relevant 
     A: Mid-level.
   - Q: Is the work mode expected to be remote, hybrid, or office-based?
     A: On-site.
+
+_Jobs by [Adzuna](https://www.adzuna.com) -- job postings data sourced via the Adzuna API._

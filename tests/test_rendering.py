@@ -55,6 +55,7 @@ def test_render_markdown_includes_every_section():
     assert "Seniority?" in markdown
     assert "Annualised 2 postings" in markdown
     assert "Adzuna timed out once" in markdown
+    assert "Jobs by [Adzuna]" in markdown  # ToS-required attribution
 
 
 def test_render_markdown_handles_no_disclosed_salary_without_crashing():

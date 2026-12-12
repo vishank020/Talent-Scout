@@ -6,11 +6,18 @@ is the readable-Markdown half. Kept separate from analysis.py on purpose:
 analysis.py computes facts, this module only formats an already-built
 MarketBrief -- so a future change to how the brief looks never touches the
 logic that decides what's in it.
+
+Every render ends with a "Jobs by Adzuna" attribution line -- Adzuna's terms
+of service require this wherever results derived from their data are shown
+(see DECISIONS.md D-022).
 """
 
 from __future__ import annotations
 
 from talent_scout.models import MarketBrief
+
+
+ADZUNA_ATTRIBUTION = "Jobs by [Adzuna](https://www.adzuna.com)"
 
 
 def render_markdown(brief: MarketBrief, role: str, location: str) -> str:
@@ -65,5 +72,8 @@ def render_markdown(brief: MarketBrief, role: str, location: str) -> str:
         lines.append("- Warnings:")
         for warning in notes.warnings:
             lines.append(f"  - {warning}")
+
+    lines.append("")
+    lines.append(f"_{ADZUNA_ATTRIBUTION} -- job postings data sourced via the Adzuna API._")
 
     return "\n".join(lines) + "\n"

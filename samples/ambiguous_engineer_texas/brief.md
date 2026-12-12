@@ -34,3 +34,5 @@ The Texas market for engineering talent is currently active, with 96 relevant jo
     A: On-site.
   - Q: What is the required seniority level for this role (e.g., Junior, Mid-level, Senior)?
     A: Mid-level.
+
+_Jobs by [Adzuna](https://www.adzuna.com) -- job postings data sourced via the Adzuna API._

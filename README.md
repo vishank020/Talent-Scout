@@ -121,6 +121,9 @@ samples/           Two real, live-run samples (JSON + Markdown + questions asked
 - **The hiring outlook is a posting-volume/employer-concentration proxy, not a direct
   measurement of hiring difficulty** -- we only have job-ad data, not candidate-pool data.
   Stated as an honest limitation, not hidden.
+- **Every rendered brief ends with a "Jobs by Adzuna" attribution** (D-022) -- Adzuna's
+  terms of service require this wherever results derived from their data are shown, and
+  this repo is public.
 - **A jobs-API search that fails even after retries is logged, not just swallowed.** The
   Adzuna client already retries with backoff and never raises; `run_tools` additionally
   turns a still-failing search into a `RunNotes` warning (D-021), so "retry, continue with
