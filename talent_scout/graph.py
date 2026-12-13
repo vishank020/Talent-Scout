@@ -1,5 +1,5 @@
 """The agent's LangGraph `StateGraph`: nodes, the two conditional edges, and
-the human-in-the-loop pause.
+the human-in-the-loop pauses.
 
 See EXPLAINER.md sections 2 and 4 for the plain-language version. In short:
 
@@ -8,7 +8,7 @@ See EXPLAINER.md sections 2 and 4 for the plain-language version. In short:
                             |______________________________|
                             |(clear, or clarification rounds used up)
                             v
-                          plan -> fetch_agent <--> run_tools
+                          plan -> approve_plan [interrupt] -> fetch_agent <--> run_tools
                                        |
                                        v (model stops calling tools, or fetch_rounds cap hit)
                                  assess_coverage --(too few & retries<2)--> broaden --> fetch_agent
@@ -19,6 +19,13 @@ See EXPLAINER.md sections 2 and 4 for the plain-language version. In short:
 Routing decision 1 ("Request clear?") = `route_clarity`.
 Routing decision 2 ("Enough postings?") = `route_coverage`.
 These are the PDF's own two named decisions.
+
+`approve_plan` (D-028) is the Wave 4 stretch good-to-have "second pause for
+plan approval": one more `interrupt()`, after `plan` but before any real
+jobs-API call, so the caller can catch a wrong plan (bad country code, wrong
+title variants) before spending real Adzuna calls on it. Same rule as
+`clarify` (D-004): no LLM call before the `interrupt()` in that node, since
+LangGraph re-runs a node from its start on resume.
 """
 
 from __future__ import annotations
@@ -28,8 +35,10 @@ import json
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
+from langgraph.config import get_store
 from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import ToolNode
+from langgraph.store.memory import InMemoryStore
 from langgraph.types import interrupt
 
 import talent_scout.models as models_module
@@ -53,6 +62,22 @@ MAX_FETCH_ROUNDS = 6  # bounds the tool-calling loop regardless of the model's o
 
 _tool_node = ToolNode([search_jobs])
 
+# Good-to-have (PLAN.md stretch list, item 4): long-term `Store` memory for
+# currency, so the user doesn't have to restate a currency preference on
+# every request. This app has no auth/multi-tenant concept anywhere else
+# (the Streamlit UI's own docstring states the same single-user scope), so
+# one fixed namespace is an honest fit, not a cut corner.
+_CURRENCY_NAMESPACE = ("preferences", "default_user")
+
+
+def _recall_currency() -> str | None:
+    item = get_store().get(_CURRENCY_NAMESPACE, "currency")
+    return item.value["currency"] if item else None
+
+
+def _remember_currency(currency: str) -> None:
+    get_store().put(_CURRENCY_NAMESPACE, "currency", {"currency": currency})
+
 
 # ---------------------------------------------------------------------------
 # Step 1 -- Intake
@@ -68,10 +93,31 @@ def _intake_prompt(raw_text: str) -> str:
 
 
 def intake(state: ScoutState) -> dict:
-    """Step 1: fill in whatever the caller didn't already supply."""
+    """Step 1: fill in whatever the caller didn't already supply.
+
+    Currency gets one extra source before falling back to the LLM
+    extraction: a remembered preference from an earlier request (D-0xx,
+    long-term `Store` memory). This only changes what the "requested
+    currency wasn't applied" note (see `resolve_currency`) can say -- there
+    is still no live FX conversion -- so recalling a stale preference can't
+    produce a wrong number, only a wrong currency label."""
     request = state["request"]
+    updates: dict = {}
+
+    currency = request.currency
+    if not currency and (remembered := _recall_currency()):
+        currency = remembered
+        updates["assumptions"] = [
+            f"No currency stated this request; used the previously remembered "
+            f"preference ({remembered})."
+        ]
+
     if request.role and request.location:
-        return {}
+        if currency != request.currency:
+            updates["request"] = request.model_copy(update={"currency": currency})
+        if currency:
+            _remember_currency(currency)
+        return updates
 
     extracted = call_structured(_intake_prompt(request.raw_text), HiringRequest)
     merged = request.model_copy(
@@ -84,10 +130,13 @@ def intake(state: ScoutState) -> dict:
                 if request.work_mode == WorkMode.UNSPECIFIED
                 else request.work_mode
             ),
-            "currency": request.currency or extracted.currency,
+            "currency": currency or extracted.currency,
         }
     )
-    return {"request": merged}
+    updates["request"] = merged
+    if merged.currency:
+        _remember_currency(merged.currency)
+    return updates
 
 
 # ---------------------------------------------------------------------------
@@ -160,7 +209,7 @@ def clarify(state: ScoutState) -> dict:
     clarity = state["clarity"]
     questions = clarity.questions[:3] or ["Could you clarify your request?"]
 
-    answers = interrupt({"questions": questions})
+    answers = interrupt({"type": "clarify", "questions": questions})
 
     return {
         "qa_log": _pair_questions_answers(questions, answers),
@@ -193,6 +242,50 @@ def plan(state: ScoutState) -> dict:
     """Step 3's search plan. Resets the fetch loop's counters for this run."""
     search_plan = call_structured(_plan_prompt(state["request"], state.get("qa_log", [])), SearchPlan)
     return {"plan": search_plan, "fetch_rounds": 0, "retries": 0}
+
+
+def _plan_revision_prompt(plan_: SearchPlan, request: HiringRequest, change_request: str) -> str:
+    return (
+        "A user reviewed this search plan before any real postings are fetched, "
+        "and asked for changes:\n"
+        f"  Original request: role={request.role!r}, location={request.location!r}\n"
+        f"  Current plan: title_variants={plan_.title_variants}, country={plan_.country!r}, "
+        f"location_query={plan_.location_query!r}, max_days_old={plan_.max_days_old}, "
+        f"target_postings={plan_.target_postings}\n"
+        f"  Requested changes: {change_request!r}\n\n"
+        "Produce a revised search plan that applies the requested changes, keeping "
+        "every other field as close to the original as still makes sense."
+    )
+
+
+def approve_plan(state: ScoutState) -> dict:
+    """The second `interrupt()` (D-028): pause once more, after the search
+    plan is drafted but before `fetch_agent` makes any real jobs-API call,
+    so the caller can approve it or ask for changes. A blank/empty resume
+    value approves the plan as-is; any other text is treated as a change
+    request and sent through one LLM call to produce a revised plan. That
+    call runs only *after* resume (never before the `interrupt()` in this
+    node), so it can't be duplicated if LangGraph re-runs this node from the
+    top on resume (the same rule D-004 already applies to `clarify`)."""
+    plan_ = state["plan"]
+    change_request = interrupt(
+        {
+            "type": "plan_approval",
+            "plan": plan_.model_dump(),
+            "message": "Approve this search plan, or describe changes (leave blank to approve as-is).",
+        }
+    )
+
+    if not change_request or not str(change_request).strip():
+        return {"assumptions": ["Search plan approved as-is before searching."]}
+
+    revised = call_structured(
+        _plan_revision_prompt(plan_, state["request"], str(change_request)), SearchPlan
+    )
+    return {
+        "plan": revised,
+        "assumptions": [f"Search plan revised per user request: {str(change_request)!r}."],
+    }
 
 
 FETCH_SYSTEM_PROMPT = (
@@ -415,6 +508,7 @@ def build_graph() -> StateGraph:
     graph.add_node("check_clarity", check_clarity)
     graph.add_node("clarify", clarify)
     graph.add_node("plan", plan)
+    graph.add_node("approve_plan", approve_plan)
     graph.add_node("fetch_agent", fetch_agent)
     graph.add_node("run_tools", run_tools)
     graph.add_node("assess_coverage", assess_coverage)
@@ -428,7 +522,8 @@ def build_graph() -> StateGraph:
         "check_clarity", route_clarity, {"clarify": "clarify", "plan": "plan"}
     )
     graph.add_edge("clarify", "check_clarity")
-    graph.add_edge("plan", "fetch_agent")
+    graph.add_edge("plan", "approve_plan")
+    graph.add_edge("approve_plan", "fetch_agent")
     graph.add_conditional_edges(
         "fetch_agent", route_fetch, {"run_tools": "run_tools", "assess_coverage": "assess_coverage"}
     )
@@ -470,8 +565,16 @@ def _default_checkpointer() -> MemorySaver:
     return MemorySaver(serde=serde)
 
 
-def build_app(checkpointer=None):
+def build_app(checkpointer=None, store=None):
     """Compile the graph with a checkpointer so a paused run can resume on
-    the same thread (PDF minimum bar: `MemorySaver` is fine)."""
+    the same thread (PDF minimum bar: `MemorySaver` is fine), plus a `Store`
+    for long-term memory that outlives any single thread (currently just the
+    remembered currency preference, see `intake`). Both default to in-memory
+    implementations, so persistence lasts only as long as this process --
+    the same scope `_default_checkpointer` already has, and the same one
+    `streamlit_app.py` documents for its cached `build_app()` instance."""
     graph = build_graph()
-    return graph.compile(checkpointer=checkpointer or _default_checkpointer())
+    return graph.compile(
+        checkpointer=checkpointer or _default_checkpointer(),
+        store=store or InMemoryStore(),
+    )

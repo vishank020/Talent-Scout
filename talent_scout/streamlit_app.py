@@ -1,13 +1,15 @@
-"""Wave 4 stretch goal: a minimal Streamlit UI for the clarify pause.
+"""Wave 4 stretch goal: a minimal Streamlit UI for the clarify and
+plan-approval pauses.
 
 Run with:
     streamlit run talent_scout/streamlit_app.py
 
-This is the same graph as the CLI (`cli.py`) -- no changes to graph.py at
-all -- just a browser-based way to handle the interrupt() pause instead of
-a terminal `input()` prompt. Session state across Streamlit's rerun-the-
-whole-script model is kept in `st.session_state`, keyed by a per-browser-
-session `thread_id` so LangGraph's checkpointer resumes the right run.
+This is the same graph as the CLI (`cli.py`) -- no changes to graph.py's
+nodes or routing from this file -- just a browser-based way to handle both
+`interrupt()` pauses instead of a terminal `input()` prompt. Session state
+across Streamlit's rerun-the-whole-script model is kept in
+`st.session_state`, keyed by a per-browser-session `thread_id` so
+LangGraph's checkpointer resumes the right run.
 
 Known limitation (stated honestly, same spirit as the rest of this
 project): `build_app()` is cached once per server process with
@@ -49,6 +51,7 @@ def _reset() -> None:
     st.session_state.thread_id = str(uuid.uuid4())
     st.session_state.stage = "idle"
     st.session_state.questions = []
+    st.session_state.plan_preview = None
     st.session_state.result = None
     st.session_state.clarify_round = 0
 
@@ -64,6 +67,23 @@ def _set_questions(questions: list[str]) -> None:
     st.session_state.clarify_round += 1
 
 
+def _handle_result(result: dict) -> None:
+    """Branches on whichever of the two interrupt() pauses (if any) the
+    graph stopped at, or moves to "done" if neither did."""
+    if "__interrupt__" not in result:
+        st.session_state.stage = "done"
+        st.session_state.result = result
+        return
+
+    payload = result["__interrupt__"][0].value
+    if payload.get("type") == "plan_approval":
+        st.session_state.stage = "awaiting_plan_approval"
+        st.session_state.plan_preview = payload["plan"]
+    else:
+        st.session_state.stage = "awaiting_answers"
+        _set_questions(payload["questions"])
+
+
 if "stage" not in st.session_state:
     _reset()
 
@@ -74,7 +94,7 @@ st.caption(
     "and how hard the role will be to hire."
 )
 
-awaiting = st.session_state.stage == "awaiting_answers"
+awaiting = st.session_state.stage in ("awaiting_answers", "awaiting_plan_approval")
 raw_text = st.text_input(
     "Hiring request", placeholder='e.g. "Data Analyst, Bangalore"', disabled=awaiting, key="raw_text"
 )
@@ -94,12 +114,7 @@ if search_clicked:
     st.session_state.result = None
     with st.spinner("Searching real job postings..."):
         result = app.invoke({"request": HiringRequest(raw_text=raw_text)}, config=config)
-    if "__interrupt__" in result:
-        st.session_state.stage = "awaiting_answers"
-        _set_questions(result["__interrupt__"][0].value["questions"])
-    else:
-        st.session_state.stage = "done"
-        st.session_state.result = result
+    _handle_result(result)
     st.rerun()
 
 if st.session_state.stage == "awaiting_answers":
@@ -113,11 +128,19 @@ if st.session_state.stage == "awaiting_answers":
     if submitted:
         with st.spinner("Resuming..."):
             result = app.invoke(Command(resume=answers), config=config)
-        if "__interrupt__" in result:
-            _set_questions(result["__interrupt__"][0].value["questions"])
-        else:
-            st.session_state.stage = "done"
-            st.session_state.result = result
+        _handle_result(result)
+        st.rerun()
+
+if st.session_state.stage == "awaiting_plan_approval":
+    st.info("Review the search plan before any real postings are fetched:")
+    st.json(st.session_state.plan_preview)
+    with st.form("plan_approval_form"):
+        change_request = st.text_input("Describe changes (leave blank to approve as-is)", key="plan_change_request")
+        submitted = st.form_submit_button("Continue")
+    if submitted:
+        with st.spinner("Continuing..."):
+            result = app.invoke(Command(resume=change_request), config=config)
+        _handle_result(result)
         st.rerun()
 
 if st.session_state.stage == "done" and st.session_state.result:

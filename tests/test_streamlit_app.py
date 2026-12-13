@@ -5,6 +5,7 @@ calling `build_app()` directly."""
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -85,6 +86,12 @@ def test_clear_request_renders_a_brief(monkeypatch):
     at.text_input(key="raw_text").input("Data Analyst, Bangalore").run()
     at.button[0].click().run()  # "Search"
 
+    # No clarifying questions needed, but the plan-approval pause (D-028)
+    # always happens -- approve it as-is (blank change request).
+    assert not at.exception
+    assert json.loads(at.json[0].value) == plan.model_dump()
+    at.form_submit_button[0].click().run()  # "Continue"
+
     assert not at.exception
     markdown_text = "\n".join(m.value for m in at.markdown)
     assert "Talent Market Brief" in markdown_text
@@ -130,6 +137,10 @@ def test_ambiguous_request_shows_a_question_form(monkeypatch):
     question_inputs[1].input("Austin only")
     at.form_submit_button[0].click()
     at.run()
+
+    # Clarified -> the plan-approval pause (D-028) comes next; approve as-is.
+    assert not at.exception
+    at.form_submit_button[0].click().run()  # "Continue"
 
     assert not at.exception
     markdown_text = "\n".join(m.value for m in at.markdown)

@@ -16,3 +16,6 @@ Thumbs.db
 # Never commit the assessment document
 *Assessment*.pdf
 *.pdf
+
+# Demo video -- too large to commit; hosted on Google Drive instead
+Demo.mp4

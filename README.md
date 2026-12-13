@@ -66,7 +66,10 @@ python -m talent_scout.cli "Engineer, Texas"   # triggers the clarifying pause
 ```
 
 The CLI prints any clarifying questions to the terminal, reads your answers with `input()`,
-and resumes the same run. At the end it prints the final market brief as both Markdown and JSON.
+and resumes the same run. It then pauses a second time to show you the drafted search plan --
+press Enter to approve it as-is, or describe changes (e.g. "also search for Data Scientist
+roles, widen to 60 days") and one LLM call revises the plan before any jobs are actually
+fetched. At the end it prints the final market brief as both Markdown and JSON.
 
 ### Streamlit UI (Wave 4 stretch)
 
@@ -74,12 +77,31 @@ and resumes the same run. At the end it prints the final market brief as both Ma
 streamlit run talent_scout/streamlit_app.py
 ```
 
-Same graph as the CLI (`graph.py` is untouched) -- just a browser-based way to handle the
-clarify pause: type a request, answer any questions in a form instead of a terminal prompt,
-and see the rendered Markdown brief with the raw JSON in an expander. Known limitation:
+Same graph as the CLI (`graph.py`'s nodes and routing are untouched by this file) -- just a
+browser-based way to handle both pauses: type a request, answer any clarifying questions in a
+form, review the drafted search plan (shown as JSON) and approve it or describe changes, then
+see the rendered Markdown brief with the raw JSON in an expander. Known limitation:
 `build_app()` is cached once per server process (`st.cache_resource`), so its in-memory
 checkpoint store is shared across every visitor -- fine for this single-user local demo
 (each browser session still gets its own `thread_id`), not a multi-tenant design.
+
+### Plan approval (Wave 4 stretch)
+
+A second `interrupt()` (D-028), after the search plan is drafted but before `fetch_agent`
+makes any real Adzuna call: the graph pauses, shows the plan (title variants, country,
+location, date range, target postings), and waits for approval or a change request. Built on
+the same rule as the Step-2 clarify pause (D-004): no LLM call happens before the
+`interrupt()` in the node that holds it, so a revision -- which only runs if you actually ask
+for changes -- can't be duplicated by LangGraph re-running the node on resume.
+
+### Currency memory (Wave 4 stretch)
+
+`build_app()` also compiles with a LangGraph `Store` (long-term memory, as opposed to the
+`MemorySaver` checkpointer, which is scoped to one thread). If a request doesn't state a
+currency, `intake()` recalls the last one it was given -- across separate requests, not just
+across a pause/resume on the same thread -- and says so honestly in the brief's assumptions.
+This never affects a salary *number*: there's still no live FX conversion (see "Known
+limitations" below), only the currency label on the "requested currency wasn't applied" note.
 
 ## Running the tests
 
@@ -87,7 +109,7 @@ checkpoint store is shared across every visitor -- fine for this single-user loc
 pytest -q
 ```
 
-All 73 tests run fully offline: every LLM call and the Adzuna API are faked, so no API key
+All 79 tests run fully offline: every LLM call and the Adzuna API are faked, so no API key
 or network access is required to verify the graph's routing, the pause/resume cycle, dedupe
 logic, salary normalisation, skill merging, confidence/outlook thresholds, batching (including
 a >200-posting case), Markdown rendering, and -- in `tests/test_edge_cases.py` -- all five of
@@ -108,9 +130,9 @@ talent_scout/
   analysis.py      Demand/compensation/skills analysis, confidence tags, hiring outlook,
                     and the one LLM call that writes the brief's prose
   rendering.py     Markdown rendering of a MarketBrief (JSON comes free from Pydantic)
-  graph.py         The StateGraph itself: nodes, conditional edges, the interrupt() pause
-  cli.py           A minimal CLI runner that handles the pause via stdin
-  streamlit_app.py Wave 4: a minimal Streamlit UI for the clarify pause, same graph as the CLI
+  graph.py         The StateGraph itself: nodes, conditional edges, both interrupt() pauses
+  cli.py           A minimal CLI runner that handles both pauses via stdin
+  streamlit_app.py Wave 4: a minimal Streamlit UI for both pauses, same graph as the CLI
 tests/             Fully offline unit + end-to-end tests (incl. test_edge_cases.py, test_streamlit_app.py)
 samples/           Two real, live-run samples (JSON + Markdown + questions asked):
                      clear_data_analyst_bangalore/, ambiguous_engineer_texas/

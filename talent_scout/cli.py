@@ -28,10 +28,23 @@ def run(raw_text: str) -> dict:
     result = app.invoke({"request": HiringRequest(raw_text=raw_text)}, config=config)
 
     while "__interrupt__" in result:
-        questions = result["__interrupt__"][0].value["questions"]
-        print("\nThe agent needs a bit more detail:")
-        answers = [input(f"  {question}\n  > ") for question in questions]
-        result = app.invoke(Command(resume=answers), config=config)
+        payload = result["__interrupt__"][0].value
+
+        if payload.get("type") == "plan_approval":
+            plan_ = payload["plan"]
+            print("\nProposed search plan:")
+            print(f"  Title variants : {plan_['title_variants']}")
+            print(f"  Country        : {plan_['country']}")
+            print(f"  Location query : {plan_['location_query']}")
+            print(f"  Max days old   : {plan_['max_days_old']}")
+            print(f"  Target postings: {plan_['target_postings']}")
+            change_request = input("Press Enter to approve, or describe changes: ")
+            result = app.invoke(Command(resume=change_request), config=config)
+        else:
+            questions = payload["questions"]
+            print("\nThe agent needs a bit more detail:")
+            answers = [input(f"  {question}\n  > ") for question in questions]
+            result = app.invoke(Command(resume=answers), config=config)
 
     return result
 

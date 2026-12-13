@@ -55,6 +55,16 @@ def _thread_config():
     return {"configurable": {"thread_id": str(uuid.uuid4())}}
 
 
+def _auto_approve_plan(app, result, config):
+    """Resumes past the plan-approval interrupt (D-028) with a blank
+    response, approving the plan as-is. These tests care about the clarify
+    pause and the fetch/analysis pipeline, not the plan-approval UI itself
+    (see tests/test_plan_approval.py for that)."""
+    if "__interrupt__" in result and result["__interrupt__"][0].value.get("type") == "plan_approval":
+        result = app.invoke(Command(resume=""), config=config)
+    return result
+
+
 def _install_fake_llm(monkeypatch, *, plan: SearchPlan, clarity_queue: list[ClarityCheck] | None = None):
     """One fake LLM dispatcher, patched into *both* graph.call_structured and
     analysis.call_structured -- the two separate seams the real pipeline
@@ -100,8 +110,10 @@ def test_clear_request_goes_straight_through(monkeypatch):
     )
 
     app = build_app()
+    config = _thread_config()
     request = HiringRequest(raw_text="Data Analyst, Bangalore", role="Data Analyst", location="Bangalore")
-    result = app.invoke({"request": request}, config=_thread_config())
+    result = app.invoke({"request": request}, config=config)
+    result = _auto_approve_plan(app, result, config)
 
     assert "__interrupt__" not in result
     assert result["qa_log"] == []
@@ -154,6 +166,7 @@ def test_ambiguous_request_pauses_then_resumes(monkeypatch):
 
     answers = ["Software engineer", "Austin only"]
     second = app.invoke(Command(resume=answers), config=config)
+    second = _auto_approve_plan(app, second, config)
 
     assert "__interrupt__" not in second
     assert [qa.answer for qa in second["qa_log"]] == answers
@@ -189,10 +202,12 @@ def test_fetch_loop_respects_round_cap_without_the_model_stopping(monkeypatch):
     monkeypatch.setattr(graph_module, "bind_tools", lambda tools: always_calls_tool)
 
     app = build_app()
+    config = _thread_config()
     result = app.invoke(
         {"request": HiringRequest(raw_text="x", role="Data Analyst", location="Bangalore")},
-        config=_thread_config(),
+        config=config,
     )
+    result = _auto_approve_plan(app, result, config)
 
     assert "brief" in result
     # Each broaden attempt (capped at MAX_BROADEN_RETRIES) adds exactly one

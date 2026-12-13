@@ -86,6 +86,15 @@ def _install_single_fetch_round(monkeypatch, tool_args: dict):
     return fake_model
 
 
+def _auto_approve_plan(app, result, config):
+    """Resumes past the plan-approval interrupt (D-028) with a blank
+    response, approving the plan as-is -- these edge-case tests are about
+    the fetch/analysis pipeline, not the plan-approval UI itself."""
+    if "__interrupt__" in result and result["__interrupt__"][0].value.get("type") == "plan_approval":
+        result = app.invoke(Command(resume=""), config=config)
+    return result
+
+
 # ---------------------------------------------------------------------------
 # 1. >200 postings -> batch then merge, inside a real run
 # ---------------------------------------------------------------------------
@@ -107,9 +116,11 @@ def test_over_200_postings_batches_and_merges_end_to_end(monkeypatch):
     )
 
     app = build_app()
+    config = _thread_config()
     result = app.invoke(
-        {"request": HiringRequest(raw_text="x", role="Data Analyst", location="Bangalore")}, config=_thread_config()
+        {"request": HiringRequest(raw_text="x", role="Data Analyst", location="Bangalore")}, config=config
     )
+    result = _auto_approve_plan(app, result, config)
 
     assert "__interrupt__" not in result
     assert len(result["postings"]) == 210
@@ -167,10 +178,12 @@ def test_niche_role_broadens_twice_then_proceeds_with_low_confidence(monkeypatch
     monkeypatch.setattr(graph_module, "bind_tools", lambda tools: fake_model)
 
     app = build_app()
+    config = _thread_config()
     result = app.invoke(
         {"request": HiringRequest(raw_text="x", role="Quantum Cryptographer", location="Siliguri")},
-        config=_thread_config(),
+        config=config,
     )
+    result = _auto_approve_plan(app, result, config)
 
     assert "__interrupt__" not in result
     assert result["retries"] == graph_module.MAX_BROADEN_RETRIES
@@ -202,9 +215,11 @@ def test_persistent_api_error_is_noted_and_the_run_still_completes(monkeypatch):
     )
 
     app = build_app()
+    config = _thread_config()
     result = app.invoke(
-        {"request": HiringRequest(raw_text="x", role="Data Analyst", location="Bangalore")}, config=_thread_config()
+        {"request": HiringRequest(raw_text="x", role="Data Analyst", location="Bangalore")}, config=config
     )
+    result = _auto_approve_plan(app, result, config)
 
     assert "__interrupt__" not in result
     assert result["postings"] == []
@@ -263,6 +278,7 @@ def test_vague_request_and_vague_answer_still_proceeds_after_two_rounds(monkeypa
     assert "__interrupt__" in second  # still vague -> asks again (round 2)
 
     third = app.invoke(Command(resume=["I don't know, whatever's common", "Anywhere, really"]), config=config)
+    third = _auto_approve_plan(app, third, config)
 
     assert "__interrupt__" not in third
     assert third["clarification_rounds"] == 2
@@ -305,9 +321,11 @@ def test_messy_salary_data_end_to_end(monkeypatch):
     )
 
     app = build_app()
+    config = _thread_config()
     result = app.invoke(
-        {"request": HiringRequest(raw_text="x", role="Data Analyst", location="Bangalore")}, config=_thread_config()
+        {"request": HiringRequest(raw_text="x", role="Data Analyst", location="Bangalore")}, config=config
     )
+    result = _auto_approve_plan(app, result, config)
 
     brief = result["brief"]
     band = brief.recommendations.salary_band
