@@ -5,13 +5,13 @@
 ## Architecture
 
 The agent is a LangGraph `StateGraph` over one typed state (`ScoutState`, a `TypedDict`),
-with ten small nodes mirroring the assessment's own six steps:
+with eleven small nodes mirroring the assessment's own six steps:
 
 ```
 intake → check_clarity ⇄ clarify [interrupt()]
               │ (clear, or clarification cap hit)
               ▼
-            plan → fetch_agent ⇄ run_tools
+            plan → approve_plan [interrupt()] → fetch_agent ⇄ run_tools
                         │ (model stops calling tools, or fetch-round cap hit)
                         ▼
                   assess_coverage ⇄ broaden
@@ -43,10 +43,10 @@ node rather than as one opaque prompt.
 
 ## Human-in-the-loop
 
-The clarify step is the one place `interrupt()` is called in the entire graph, and it is
-*alone* in its node — no LLM call sits beside it. LangGraph re-runs an interrupted node from
-its start on resume, so keeping the node single-purpose avoids a duplicate LLM call firing a
-second time once the user answers.
+Two `interrupt()` calls exist in the graph, and each is *alone* in its node — no LLM call sits
+beside either one. LangGraph re-runs an interrupted node from its start on resume, so keeping
+each node single-purpose avoids a duplicate LLM call firing a second time once the user
+responds.
 
 Flow: `check_clarity` (an LLM call) decides whether the request is clear and, if not, writes
 1–3 targeted questions. `route_clarity` sends unclear requests to `clarify`, which calls
@@ -58,6 +58,20 @@ answers to the Q&A log, and loops back to `check_clarity` to re-evaluate.
 This is capped at two rounds. If the request is still ambiguous after that, the agent proceeds
 anyway with the request as given, logging an explicit assumption rather than asking forever —
 verified in a real run on "Engineer, Texas," which hit this cap live and completed correctly.
+
+Once the request is clear, `plan` drafts a search plan (one LLM call), then `approve_plan`
+pauses a second time — showing the drafted plan (title variants, country, date range, target
+count) before any real jobs-API call is made. A blank response approves it as-is; free text
+describing changes (e.g. "also search Data Scientist roles, widen to 60 days") is sent through
+exactly one revision LLM call, made only *after* the interrupt returns so it can't duplicate on
+resume, before `fetch_agent` ever runs. This lets the user catch a wrong plan — a bad country
+code, a missing title variant — before a real API call is spent on it.
+
+A `Store` (long-term memory, distinct from the `MemorySaver` checkpointer, which is scoped to
+one thread) gives the agent memory that outlives a single request: if a request doesn't state a
+currency, `intake()` recalls the last one it was given and says so honestly in the brief's
+assumptions. This can only ever change a currency *label*, never a number — there's still no
+live FX conversion anywhere in the pipeline.
 
 ## Failure modes (honestly)
 
@@ -75,20 +89,25 @@ verified in a real run on "Engineer, Texas," which hit this cap live and complet
   broaden) based on a noisier signal than the final analysis uses.
 - **No parallel batch analysis yet.** Annotation batches run sequentially. Correct and tested
   (including a >200-posting case), but slower than it needs to be for very large result sets.
-- **The Streamlit UI's checkpointer is shared across visitors.** A `MemorySaver` held in
-  `st.cache_resource` lives once per server process, not once per user, so it's fine for a demo
-  deployment but not a substitute for per-user persistence in a real multi-user deployment.
+- **The Streamlit UI's checkpointer and `Store` are both shared across visitors.** Both are
+  in-memory and both live once per server process (`st.cache_resource`), not once per user — fine
+  for this single-user local/demo deployment, but a real multi-tenant one needs per-user
+  persistence for both, not just the checkpointer; as shipped, one visitor's remembered currency
+  preference is visible to the next.
+- **The plan-revision step trusts the LLM's rewrite.** A free-text change request to
+  `approve_plan` is applied via one LLM call with no code-level check that the revised plan
+  actually reflects what was asked — a bad revision would only surface once the fetched postings
+  look wrong, not at approval time.
 - **Free-tier LLM dependency.** Gemini is primary, NVIDIA NIM is the fallback, with retries —
   but a sustained outage on both would still fail a run rather than degrade gracefully further.
 
 ## What's next
 
-A Streamlit UI now exists — it reuses the graph unchanged, drives the same `interrupt()`/resume
-pause through a form instead of a terminal prompt, and is deployable as-is to Streamlit Community
+A Streamlit UI now exists — it reuses the graph unchanged, drives both `interrupt()`/resume
+pauses through forms instead of terminal prompts, and is deployable as-is to Streamlit Community
 Cloud (keys read via `os.environ`, compatible with its Secrets feature). In rough priority order
-for what's left: a second pause letting the user approve or edit the search plan before fetching;
-parallel batch analysis via LangGraph's `Send` API now that the sequential version is proven
-correct; long-term memory (a LangGraph `Store`) for preferences like currency across runs; and,
-if the project continues past this assessment, a small benchmark comparing the outlook heuristic
-against actual time-to-hire data, to see whether the volume/concentration proxy is worth refining
-or replacing.
+for what's left: parallel batch analysis via LangGraph's `Send` API now that the sequential
+version is proven correct; per-user (not per-process) persistence for the checkpointer and
+`Store` if this ever became a real multi-tenant deployment; and, if the project continues past
+this assessment, a small benchmark comparing the outlook heuristic against actual time-to-hire
+data, to see whether the volume/concentration proxy is worth refining or replacing.
